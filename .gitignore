@@ -1,0 +1,8 @@
+node_modules/
+
+# Elixir backend build artifacts
+backend/_build/
+backend/deps/
+backend/cover/
+backend/log/
+backend/.elixir_ls/

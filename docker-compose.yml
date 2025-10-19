@@ -1,0 +1,167 @@
+version: "3.9"
+
+services:
+  app:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_dev}
+      POSTGRES_TEST_DB: ${POSTGRES_TEST_DB:-whatsapp_test}
+      DATABASE_URL: "${DATABASE_URL:-ecto://postgres:postgres@postgres:5432/whatsapp_dev}"
+      CASSANDRA_NODES: ${CASSANDRA_NODES:-cassandra}
+      CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE:-whatsapp}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      S3_HOST: ${S3_HOST:-http://minio:9000}
+      S3_BUCKET: ${S3_BUCKET:-whatsapp-media}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      cassandra:
+        condition: service_started
+      cassandra-init:
+        condition: service_completed_successfully
+      minio:
+        condition: service_started
+    ports:
+      - "4000:4000"
+    command: ["start"]
+
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_dev}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+
+  cassandra:
+    image: cassandra:4
+    restart: unless-stopped
+    cpus: ${CASSANDRA_CPUS_LIMIT:-0.75}
+    mem_limit: ${CASSANDRA_MEM_LIMIT:-1g}
+    environment:
+      CASSANDRA_CLUSTER_NAME: whatsapp-cluster
+      CASSANDRA_DC: dc1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: ${CASSANDRA_MAX_HEAP:-512M}
+      HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEW:-128M}
+      JVM_EXTRA_OPTS: "-Dcassandra.available_processors=${CASSANDRA_AVAILABLE_PROCESSORS:-1} -XX:ActiveProcessorCount=${CASSANDRA_AVAILABLE_PROCESSORS:-1}"
+    volumes:
+      - cassandra_data:/var/lib/cassandra
+    ports:
+      - "9042:9042"
+    healthcheck:
+      test: ["CMD-SHELL", "nodetool status | grep -q UN"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  cassandra-init:
+    image: cassandra:4
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    volumes:
+      - ./backend/priv/cassandra:/cassandra:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        while ! cqlsh cassandra 9042 -e 'DESC KEYSPACES'; do
+          echo "waiting for cassandra..."
+          sleep 5
+        done
+        cqlsh cassandra 9042 -e "CREATE KEYSPACE IF NOT EXISTS whatsapp WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'};"
+        cqlsh cassandra 9042 -f /cassandra/schema.cql
+    command: []
+    restart: "no"
+
+  test-runner:
+    image: elixir:1.16.2-alpine
+    working_dir: /app
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        apk add --no-cache build-base git curl &&
+        mix local.hex --force &&
+        mix local.rebar --force &&
+        MIX_ENV=test mix deps.get &&
+        MIX_ENV=test mix ecto.create &&
+        MIX_ENV=test mix ecto.migrate &&
+        MIX_ENV=test mix test
+    command: []
+    env_file:
+      - .env
+    environment:
+      MIX_ENV: test
+      POSTGRES_HOST: ${POSTGRES_TEST_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_TEST_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_TEST_DB:-whatsapp_test}
+      POSTGRES_USER: ${POSTGRES_TEST_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-postgres}
+      DATABASE_URL: "${TEST_DATABASE_URL:-ecto://postgres:postgres@postgres:5432/whatsapp_test}"
+      ENCRYPTION_SECRET: ${ENCRYPTION_SECRET:-32_byte_hex_value_here}
+    volumes:
+      - ./backend:/app
+      - mix_build:/app/_build
+      - mix_deps:/app/deps
+    profiles:
+      - test
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      cassandra:
+        condition: service_started
+      cassandra-init:
+        condition: service_completed_successfully
+      minio:
+        condition: service_started
+
+  minio:
+    image: minio/minio:latest
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    command: ["server", "/data", "--console-address", ":9001"]
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+
+volumes:
+  postgres_data:
+  redis_data:
+  cassandra_data:
+  minio_data:
+  mix_build:
+  mix_deps:

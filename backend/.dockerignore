@@ -1,0 +1,19 @@
+# Elixir build artifacts
+deps/
+_build/
+cover/
+
+# Erlang/Elixir tooling
+.hex/
+.mix/
+.rebar/
+
+# Editor / OS files
+*.swp
+*.swo
+*.log
+.DS_Store
+
+# Tests and docs not required for release
+test/
+doc/
