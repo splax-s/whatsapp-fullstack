@@ -10,9 +10,7 @@ WORKDIR /app
 RUN apk add --no-cache build-base git curl
 
 ARG SECRET_KEY_BASE=dummy_secret
-ARG ENCRYPTION_SECRET=d41d8cd98f00b204e9800998ecf8427e
 ENV SECRET_KEY_BASE=${SECRET_KEY_BASE}
-ENV ENCRYPTION_SECRET=${ENCRYPTION_SECRET}
 
 RUN mix local.hex --force && mix local.rebar --force
 
